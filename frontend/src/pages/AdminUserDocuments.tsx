@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react"
 import { useParams } from "react-router-dom"
-
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -31,8 +30,8 @@ const AdminUserDocuments = () => {
   const [user, setUser] = useState<UserType | null>(null)
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
-const [previewOpen, setPreviewOpen] = useState(false)
-const [previewType, setPreviewType] = useState<string>("")
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewType, setPreviewType] = useState<string>("")
 
   /* ---------------- FETCH USER ---------------- */
 
@@ -41,8 +40,8 @@ const [previewType, setPreviewType] = useState<string>("")
     const res = await fetch(
       `http://localhost:5000/api/admin/user/${id}`,
       {
-        headers:{
-          Authorization:`Bearer ${localStorage.getItem("token")}`
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem("token")}`
         }
       }
     )
@@ -50,98 +49,95 @@ const [previewType, setPreviewType] = useState<string>("")
     const data = await res.json()
 
     setUser(data)
+
   }
 
-  useEffect(()=>{
+  useEffect(() => {
     fetchUser()
-  },[])
-
+  }, [])
 
   /* ---------------- VERIFY ---------------- */
 
-  const handleVerify = async (docType:string) => {
+  const handleVerify = async (docType: string) => {
 
     await fetch(
       `http://localhost:5000/api/verify-document/${docType}`,
       {
-        method:"POST",
-        headers:{
-          "Content-Type":"application/json",
-          Authorization:`Bearer ${localStorage.getItem("token")}`
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("token")}`
         },
-        body:JSON.stringify({user_id:id})
+        body: JSON.stringify({ user_id: id })
       }
     )
 
     fetchUser()
-  }
 
+  }
 
   /* ---------------- REJECT ---------------- */
 
-  const handleReject = async (docType:string) => {
+  const handleReject = async (docType: string) => {
 
     await fetch(
       `http://localhost:5000/api/reject-document/${docType}`,
       {
-        method:"POST",
-        headers:{
-          "Content-Type":"application/json",
-          Authorization:`Bearer ${localStorage.getItem("token")}`
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("token")}`
         },
-        body:JSON.stringify({user_id:id})
+        body: JSON.stringify({ user_id: id })
       }
     )
 
     fetchUser()
+
   }
 
-
-  /* ---------------- VIEW ---------------- */
+  /* ---------------- VIEW DOCUMENT ---------------- */
 
   const handleView = async (docType: string) => {
 
-  const res = await fetch(
-    `http://localhost:5000/api/admin/view-document/${id}/${docType}`,
-    {
-      headers:{
-        Authorization:`Bearer ${localStorage.getItem("token")}`
+    const res = await fetch(
+      `http://localhost:5000/api/admin/view-document/${id}/${docType}`,
+      {
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem("token")}`
+        }
       }
-    }
-  )
+    )
 
-  if (!res.ok) {
-    alert("Failed to load document")
-    return
+    if (!res.ok) {
+      alert("Failed to load document")
+      return
+    }
+
+    const blob = await res.blob()
+
+    const url = window.URL.createObjectURL(blob)
+
+    setPreviewType(blob.type)
+
+    setPreviewUrl(url)
+
+    setPreviewOpen(true)
+
   }
 
-  const blob = await res.blob()
+  if (!user) return <p className="p-10">Loading...</p>
 
-  const url = window.URL.createObjectURL(blob)
-
-  setPreviewType(blob.type)   // 👈 important
-  setPreviewUrl(url)
-  setPreviewOpen(true)
-}
-
-
-  if(!user) return <p className="p-10">Loading...</p>
-
-
-  return(
+  return (
 
     <div className="container mx-auto px-6 py-10">
 
       <Card>
 
         <CardHeader>
-
           <CardTitle>
-
             {user.full_name} Documents
-
           </CardTitle>
-
         </CardHeader>
 
         <CardContent>
@@ -149,24 +145,19 @@ const [previewType, setPreviewType] = useState<string>("")
           <table className="w-full text-sm">
 
             <thead>
-
               <tr className="border-b text-left">
-
                 <th>Document</th>
                 <th>AI Score</th>
                 <th>AI Status</th>
                 <th>Final Status</th>
                 <th className="text-right">Action</th>
-
               </tr>
-
             </thead>
 
             <tbody>
 
               {Object.entries(user.documents).map(
-                ([docType,doc]) =>
-
+                ([docType, doc]) =>
                   doc.uploaded && (
 
                     <tr key={docType} className="border-b">
@@ -175,60 +166,71 @@ const [previewType, setPreviewType] = useState<string>("")
                         {docType}
                       </td>
 
-                      <td className="py-3">
+                      {/* AI SCORE */}
+
+                      <td className="py-3 font-semibold">
                         {doc.ai_verification?.confidence_score ?? 0}%
                       </td>
+
+                      {/* AI STATUS */}
 
                       <td className="py-3">
 
                         <Badge
                           className={
                             doc.ai_verification?.status === "auto_verified"
-                            ? "bg-secondary text-secondary-foreground"
-                            : "bg-primary text-primary-foreground"
+                              ? "bg-green-500 text-white"
+                              : "bg-yellow-400 text-black"
                           }
                         >
-                          {doc.ai_verification?.status ?? "manual_review"}
+                          {doc.ai_verification?.status === "auto_verified"
+                            ? "Auto Verified"
+                            : "Manual Review"}
                         </Badge>
 
                       </td>
+
+                      {/* FINAL STATUS */}
 
                       <td className="py-3">
 
                         <Badge
                           className={
                             doc.verified
-                            ? "bg-secondary text-secondary-foreground"
-                            : doc.rejected
-                            ? "bg-red-600 text-white"
-                            : "bg-primary text-primary-foreground"
+                              ? "bg-green-500 text-white"
+                              : doc.rejected
+                              ? "bg-red-600 text-white"
+                              : "bg-yellow-400 text-black"
                           }
                         >
+
                           {doc.verified
                             ? "Verified"
                             : doc.rejected
                             ? "Rejected"
                             : "Pending"}
+
                         </Badge>
 
                       </td>
+
+                      {/* ACTION BUTTONS */}
 
                       <td className="py-3 text-right space-x-2">
 
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={()=>handleView(docType)}
+                          onClick={() => handleView(docType)}
                         >
                           View
                         </Button>
 
                         {!doc.verified && !doc.rejected && (
-
                           <>
                             <Button
                               size="sm"
-                              onClick={()=>handleVerify(docType)}
+                              onClick={() => handleVerify(docType)}
                             >
                               Approve
                             </Button>
@@ -236,12 +238,11 @@ const [previewType, setPreviewType] = useState<string>("")
                             <Button
                               size="sm"
                               variant="destructive"
-                              onClick={()=>handleReject(docType)}
+                              onClick={() => handleReject(docType)}
                             >
                               Reject
                             </Button>
                           </>
-
                         )}
 
                       </td>
@@ -259,7 +260,6 @@ const [previewType, setPreviewType] = useState<string>("")
 
       </Card>
 
-
       {/* ---------------- PREVIEW MODAL ---------------- */}
 
       {previewOpen && (
@@ -276,7 +276,7 @@ const [previewType, setPreviewType] = useState<string>("")
 
               <button
                 className="text-red-600 font-bold"
-                onClick={()=>setPreviewOpen(false)}
+                onClick={() => setPreviewOpen(false)}
               >
                 Close
               </button>
@@ -285,23 +285,23 @@ const [previewType, setPreviewType] = useState<string>("")
 
             <div className="flex-1 flex items-center justify-center">
 
-  {previewType === "application/pdf" ? (
+              {previewType === "application/pdf" ? (
 
-    <iframe
-      src={previewUrl ?? ""}
-      className="w-full h-full"
-    />
+                <iframe
+                  src={previewUrl ?? ""}
+                  className="w-full h-full"
+                />
 
-  ) : (
+              ) : (
 
-    <img
-      src={previewUrl ?? ""}
-      className="max-h-full max-w-full"
-    />
+                <img
+                  src={previewUrl ?? ""}
+                  className="max-h-full max-w-full"
+                />
 
-  )}
+              )}
 
-</div>
+            </div>
 
           </div>
 
@@ -310,7 +310,9 @@ const [previewType, setPreviewType] = useState<string>("")
       )}
 
     </div>
+
   )
+
 }
 
 export default AdminUserDocuments

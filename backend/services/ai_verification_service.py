@@ -4,6 +4,8 @@ import re
 import numpy as np
 import pdfplumber
 from pdf2image import convert_from_path
+from pyzbar.pyzbar import decode
+from deepface import DeepFace
 
 
 class AIVerificationService:
@@ -13,8 +15,6 @@ class AIVerificationService:
     def extract_text(file_path):
         try:
             if file_path.lower().endswith(".pdf"):
-
-                # Try direct text extraction first
                 with pdfplumber.open(file_path) as pdf:
                     text = ""
                     for page in pdf.pages:
@@ -23,10 +23,8 @@ class AIVerificationService:
                 if text.strip():
                     return text
 
-                # If scanned PDF
                 pages = convert_from_path(file_path, dpi=300)
                 image = np.array(pages[0])
-
             else:
                 image = cv2.imread(file_path)
 
@@ -42,9 +40,93 @@ class AIVerificationService:
             print("AI OCR Error:", str(e))
             return ""
 
+    # ================= QR DETECTION =================
+    @staticmethod
+    def detect_qr(file_path):
+        try:
+            image = cv2.imread(file_path)
+            if image is None:
+                return False
+
+            codes = decode(image)
+            return len(codes) > 0
+
+        except Exception as e:
+            print("QR detection error:", e)
+            return False
+
+    # ================= UIDAI LAYOUT =================
+    @staticmethod
+    def detect_uidai_layout(file_path):
+        try:
+            image = cv2.imread(file_path)
+            if image is None:
+                return False
+
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            edges = cv2.Canny(gray, 50, 150)
+
+            edge_density = edges.mean()
+
+            if edge_density > 5:
+                return True
+
+            return False
+
+        except Exception as e:
+            print("Layout detection error:", e)
+            return False
+
+    # ================= FACE MATCH =================
+    @staticmethod
+    def verify_face(aadhaar_image, selfie_image):
+        try:
+            result = DeepFace.verify(
+                img1_path=aadhaar_image,
+                img2_path=selfie_image,
+                model_name="Facenet"
+            )
+
+            return result["verified"]
+
+        except Exception as e:
+            print("Face verification error:", e)
+            return False
+
+    # ================= FACE CROP =================
+    @staticmethod
+    def crop_face(image_path):
+
+        image = cv2.imread(image_path)
+
+        face_cascade = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        )
+
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+        faces = face_cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.3,
+            minNeighbors=5
+        )
+
+        if len(faces) == 0:
+            return None
+
+        x, y, w, h = faces[0]
+
+        face = image[y:y+h, x:x+w]
+
+        crop_path = image_path.replace(".png", "_face.png")
+
+        cv2.imwrite(crop_path, face)
+
+        return crop_path
+
     # ================= AADHAAR =================
     @staticmethod
-    def verify_aadhaar(text, db_name, db_aadhaar):
+    def verify_aadhaar(file_path, text, db_name, db_aadhaar):
 
         score = 0
 
@@ -54,15 +136,21 @@ class AIVerificationService:
         if full_match:
             extracted = full_match.group().replace(" ", "")
             if extracted == db_aadhaar:
-                score += 60
+                score += 50
 
         elif masked_match:
             last4 = masked_match.group(1)
             if last4 == db_aadhaar[-4:]:
-                score += 40
+                score += 30
 
         if db_name.lower() in text.lower():
-            score += 40
+            score += 20
+
+        if AIVerificationService.detect_qr(file_path):
+            score += 20
+
+        if AIVerificationService.detect_uidai_layout(file_path):
+            score += 10
 
         return {
             "document_type": "aadhaar",
@@ -130,7 +218,7 @@ class AIVerificationService:
             "status": "auto_verified" if score >= 75 else "manual_review"
         }
 
-    # ================= VOTER ID =================
+    # ================= VOTER =================
     @staticmethod
     def verify_voter(text, db_name):
 
@@ -169,6 +257,7 @@ class AIVerificationService:
 
         if doc_type == "aadhaar":
             return AIVerificationService.verify_aadhaar(
+                file_path,
                 text,
                 user["full_name"],
                 user["aadhaar"]

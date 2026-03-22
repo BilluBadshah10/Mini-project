@@ -4,10 +4,13 @@ from database.db import get_db
 from werkzeug.utils import secure_filename
 from bson import ObjectId
 from utils.auth_middleware import token_required, role_required
-from services.encryption_service import EncryptionService
+
 from services.pqc_service import PQCService
 from services.ai_verification_service import AIVerificationService
-from io import BytesIO
+from services.aes_service import AESService
+from services.kyber_service import KyberService
+from services.dilithium_service import DilithiumService
+
 import io
 import uuid
 import os
@@ -16,120 +19,24 @@ biometric_bp = Blueprint("biometric_bp", __name__)
 
 ALLOWED_DOC_TYPES = ["aadhaar", "pan", "passport", "driving", "voter"]
 
+# ================= ADMIN =================
+
 @biometric_bp.route("/admin/user/<user_id>", methods=["GET"])
 @role_required("admin")
 def get_single_user(current_user, user_id):
-
     db = get_db()
-
-    user = db.users.find_one(
-        {"_id": ObjectId(user_id)},
-        {"password": 0}
-    )
-
-    if not user:
-        return jsonify({"message":"User not found"}),404
-
-    user["_id"] = str(user["_id"])
-
-    return jsonify(user)
-
-@biometric_bp.route("/reject-document/<doc_type>", methods=["POST"])
-@role_required("admin")
-def reject_document(current_user, doc_type):
-
-    user_id = request.json.get("user_id")
-
-    if not user_id:
-        return jsonify({"message": "User ID required"}), 400
-
-    db = get_db()
-
-    db.users.update_one(
-        {"_id": ObjectId(user_id)},
-        {
-            "$set": {
-                f"documents.{doc_type}.verified": False,
-                f"documents.{doc_type}.rejected": True
-            }
-        }
-    )
-
-    return jsonify({"message": f"{doc_type} rejected"}), 200
-
-@biometric_bp.route("/admin/view-document/<user_id>/<doc_type>", methods=["GET"])
-@role_required("admin")
-def admin_view_document(current_user, user_id, doc_type):
-
-    if doc_type not in ALLOWED_DOC_TYPES:
-        return jsonify({"message": "Invalid document type"}), 400
-
-    db = get_db()
-    user = db.users.find_one({"_id": ObjectId(user_id)})
+    user = db.users.find_one({"_id": ObjectId(user_id)}, {"password": 0})
 
     if not user:
         return jsonify({"message": "User not found"}), 404
 
-    document = user.get("documents", {}).get(doc_type)
-
-    if not document or not document.get("uploaded"):
-        return jsonify({"message": "Document not uploaded"}), 404
-
-    file_path = document.get("path")
-
-    if not os.path.exists(file_path):
-        return jsonify({"message": "File not found"}), 404
-
-    with open(file_path, "rb") as f:
-        file_data = f.read()
-
-    # Try decrypting
-    try:
-        decrypted_data = EncryptionService.decrypt_bytes(file_data)
-    except Exception:
-        decrypted_data = file_data  # fallback if not encrypted
-
-    # Integrity check (only if encrypted)
-    stored_marker = document.get("pqc_marker")
-    if stored_marker:
-        calculated_marker = PQCService.create_pqc_marker(file_data)
-        if stored_marker != calculated_marker:
-            return jsonify({"message": "Integrity check failed"}), 403
-
-    return send_file(
-        io.BytesIO(decrypted_data),
-        download_name=f"{doc_type}.pdf",
-        mimetype="application/pdf",
-        as_attachment=False
-    )
-
-# ================= ADMIN ROUTES =================
-
-@biometric_bp.route("/verify-document/<doc_type>", methods=["POST"])
-@role_required("admin")
-def verify_document(current_user, doc_type):
-
-    if doc_type not in ALLOWED_DOC_TYPES:
-        return jsonify({"message": "Invalid document type"}), 400
-
-    user_id = request.json.get("user_id")
-    if not user_id:
-        return jsonify({"message": "User ID required"}), 400
-
-    db = get_db()
-
-    db.users.update_one(
-        {"_id": ObjectId(user_id)},
-        {"$set": {f"documents.{doc_type}.verified": True}}
-    )
-
-    return jsonify({"message": f"{doc_type} verified successfully"}), 200
+    user["_id"] = str(user["_id"])
+    return jsonify(user)
 
 
 @biometric_bp.route("/all-users", methods=["GET"])
 @role_required("admin")
 def get_all_users(current_user):
-
     db = get_db()
     users = list(db.users.find({}, {"password": 0}))
 
@@ -139,25 +46,61 @@ def get_all_users(current_user):
     return jsonify(users)
 
 
-# ================= USER ROUTES =================
+# ================= VIEW DOCUMENT (USER) =================
 
-@biometric_bp.route("/biometric-status", methods=["GET"])
+@biometric_bp.route("/view-document/<doc_type>", methods=["GET"])
 @token_required
-def biometric_status(current_user):
+def view_document(current_user, doc_type):
 
     user = get_user_by_id(current_user["user_id"])
     if not user:
         return jsonify({"message": "User not found"}), 404
 
-    return jsonify({
-        "biometric_status": "secured",
-        "documents": user.get("documents", {})
-    })
+    document = user.get("documents", {}).get(doc_type)
+    if not document:
+        return jsonify({"message": "Document not found"}), 404
 
+    file_path = document.get("path")
+    if not file_path or not os.path.exists(file_path):
+        return jsonify({"message": "File not found"}), 404
 
-@biometric_bp.route("/view-document/<doc_type>", methods=["GET"])
+    # 🔥 HANDLE NON-PQC FILE (IMPORTANT)
+    pqc = document.get("pqc")
+    if not pqc:
+        return send_file(
+            file_path,
+            mimetype="application/pdf",
+            as_attachment=False
+        )
+
+    # 🔐 READ ENCRYPTED FILE
+    with open(file_path, "rb") as f:
+        encrypted_data = f.read()
+
+    try:
+        kyber_priv = bytes.fromhex(pqc["kyber_private_key"])
+        ciphertext = bytes.fromhex(pqc["kyber_ciphertext"])
+
+        shared_secret = KyberService.decrypt_key(kyber_priv, ciphertext)
+        aes_key = shared_secret[:32]
+
+        decrypted_data = AESService.decrypt(encrypted_data, aes_key)
+
+        return send_file(
+            io.BytesIO(decrypted_data),
+            mimetype="application/pdf",
+            as_attachment=False
+        )
+
+    except Exception as e:
+        print("VIEW ERROR:", str(e))
+        return jsonify({"error": str(e)}), 500
+
+# ================= VERIFY INTEGRITY =================
+
+@biometric_bp.route("/verify-integrity/<doc_type>", methods=["GET"])
 @token_required
-def view_document(current_user, doc_type):
+def verify_integrity(current_user, doc_type):
 
     if doc_type not in ALLOWED_DOC_TYPES:
         return jsonify({"message": "Invalid document type"}), 400
@@ -177,37 +120,185 @@ def view_document(current_user, doc_type):
     with open(file_path, "rb") as f:
         encrypted_data = f.read()
 
-    # Integrity check
-    stored_marker = document.get("pqc_marker")
-    calculated_marker = PQCService.create_pqc_marker(encrypted_data)
+    pqc = document.get("pqc")
 
-    if stored_marker and stored_marker != calculated_marker:
-        return jsonify({"message": "Integrity check failed"}), 403
+    # 🔥 IMPORTANT: handle non-encrypted docs
+    if not pqc:
+        return jsonify({
+            "quantum_security": False,
+            "signature_valid": False,
+            "integrity_valid": False
+        }), 200
 
-    decrypted_data = EncryptionService.decrypt_bytes(encrypted_data)
-    file_ext = file_path.split(".")[-1].lower()
-    
-    mime_map = {
-    	"pdf": "application/pdf",
-    	"png": "image/png",
-    	"jpg": "image/jpeg",
-    	"jpeg": "image/jpeg"
-    }
-    
-    return send_file(
-        io.BytesIO(decrypted_data),
-    	download_name=f"{doc_type}.pdf",
-    	mimetype="application/pdf",
-    	as_attachment=False
+    try:
+        # Integrity
+        stored_marker = pqc.get("pqc_marker")
+        current_marker = PQCService.create_pqc_marker(encrypted_data)
+        if isinstance(current_marker, bytes):
+            current_marker = current_marker.hex()
+
+        integrity_valid = (stored_marker == current_marker)
+
+        # Signature
+        signature_valid = False
+        if pqc.get("signature") and pqc.get("dilithium_public_key"):
+            signature = bytes.fromhex(pqc["signature"])
+            public_key = bytes.fromhex(pqc["dilithium_public_key"])
+
+            signature_valid = DilithiumService.verify_signature(
+                public_key,
+                encrypted_data,
+                signature
+            )
+
+        return jsonify({
+            "quantum_security": True,
+            "signature_valid": signature_valid,
+            "integrity_valid": integrity_valid
+        }), 200
+
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+# ================= VIEW DOCUMENT (ADMIN) =================
+
+@biometric_bp.route("/admin/view-document/<user_id>/<doc_type>", methods=["GET"])
+@role_required("admin")
+def admin_view_document(current_user, user_id, doc_type):
+    user = get_user_by_id(user_id)
+    document = user.get("documents", {}).get(doc_type)
+
+    if not document:
+        return jsonify({"message": "Document not found"}), 404
+
+    file_path = document.get("path")
+
+    if not file_path or not os.path.exists(file_path):
+        return jsonify({"message": "File not found"}), 404
+
+    with open(file_path, "rb") as f:
+        encrypted_data = f.read()
+
+    pqc = document.get("pqc", {})
+
+    if not pqc.get("kyber_private_key") or not pqc.get("kyber_ciphertext"):
+        return jsonify({"message": "Encryption data missing"}), 400
+
+    try:
+        kyber_priv = bytes.fromhex(pqc.get("kyber_private_key"))
+        ciphertext = bytes.fromhex(pqc.get("kyber_ciphertext"))
+
+        shared_secret = KyberService.decrypt_key(kyber_priv, ciphertext)
+        aes_key = shared_secret[:32]
+
+        decrypted_data = AESService.decrypt(encrypted_data, aes_key)
+
+        return send_file(
+            io.BytesIO(decrypted_data),
+            mimetype="application/octet-stream",  # 🔥 FIXED
+            as_attachment=False
+        )
+
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ================= VERIFY =================
+
+@biometric_bp.route("/verify-document/<doc_type>", methods=["POST"])
+@role_required("admin")
+def verify_document(current_user, doc_type):
+
+    # ✅ Validate doc type
+    if doc_type not in ALLOWED_DOC_TYPES:
+        return jsonify({"message": "Invalid document type"}), 400
+
+    user_id = request.json.get("user_id")
+
+    # ✅ Validate user_id
+    if not user_id:
+        return jsonify({"message": "User ID required"}), 400
+
+    db = get_db()
+
+    try:
+        user = db.users.find_one({"_id": ObjectId(user_id)})
+
+        # ✅ Check user exists
+        if not user:
+            return jsonify({"message": "User not found"}), 404
+
+        document = user.get("documents", {}).get(doc_type)
+
+        # ✅ Check document exists
+        if not document or not document.get("uploaded"):
+            return jsonify({"message": f"{doc_type} not uploaded"}), 400
+
+        # ✅ Update status
+        db.users.update_one(
+            {"_id": ObjectId(user_id)},
+            {
+                "$set": {
+                    f"documents.{doc_type}.verified": True,
+                    f"documents.{doc_type}.rejected": False
+                }
+            }
+        )
+
+        return jsonify({
+            "message": f"{doc_type} verified successfully",
+            "status": "verified"
+        }), 200
+
+    except Exception as e:
+        return jsonify({
+            "message": "Verification failed",
+            "error": str(e)
+        }), 500
+
+
+# ================= REJECT =================
+
+@biometric_bp.route("/reject-document/<doc_type>", methods=["POST"])
+@role_required("admin")
+def reject_document(current_user, doc_type):
+    user_id = request.json.get("user_id")
+
+    db = get_db()
+    db.users.update_one(
+        {"_id": ObjectId(user_id)},
+        {
+            "$set": {
+                f"documents.{doc_type}.verified": False,
+                f"documents.{doc_type}.rejected": True
+            }
+        }
     )
 
+    return jsonify({"message": "Rejected"}), 200
+
+
+# ================= BIOMETRIC STATUS =================
+
+@biometric_bp.route("/biometric-status", methods=["GET"])
+@token_required
+def biometric_status(current_user):
+    user = get_user_by_id(current_user["user_id"])
+
+    if not user:
+        return jsonify({"message": "User not found"}), 404
+
+    return jsonify({
+        "biometric_status": "secured",
+        "documents": user.get("documents", {})
+    })
+
+
+# ================= UPLOAD DOCUMENT =================
 
 @biometric_bp.route("/upload-document/<doc_type>", methods=["POST"])
 @token_required
 def upload_document(current_user, doc_type):
-
-    if doc_type not in ALLOWED_DOC_TYPES:
-        return jsonify({"message": "Invalid document type"}), 400
 
     user = get_user_by_id(current_user["user_id"])
     if not user:
@@ -218,59 +309,54 @@ def upload_document(current_user, doc_type):
         return jsonify({"message": "File required"}), 400
 
     filename = secure_filename(file.filename)
-    unique_filename = f"{uuid.uuid4()}_{filename}"
+    filepath = os.path.join(
+        current_app.config["UPLOAD_FOLDER"],
+        f"{uuid.uuid4()}_{filename}"
+    )
 
-    upload_folder = current_app.config["UPLOAD_FOLDER"]
-    os.makedirs(upload_folder, exist_ok=True)
-
-    filepath = os.path.join(upload_folder, unique_filename)
     file.save(filepath)
 
-    # 🤖 AI Verification
-    ai_result = AIVerificationService.verify_document(
-        filepath,
-        doc_type,
-        user
-    )
-    
-    if ai_result and ai_result["status"] == "auto_verified":
-    	verified_status = True
-    else:
-    	verified_status = False
-    
-    # 🔐 AES Encryption
+    # READ FILE
     with open(filepath, "rb") as f:
-        original_data = f.read()
+        data = f.read()
 
-    encrypted_data = EncryptionService.encrypt_bytes(original_data)
+    # KYBER
+    kyber_pub, kyber_priv = KyberService.generate_keys()
+    ciphertext, shared_secret = KyberService.encrypt_key(kyber_pub)
+    aes_key = shared_secret[:32]
 
+    # AES ENCRYPT
+    encrypted_data = AESService.encrypt(data, aes_key)
     with open(filepath, "wb") as f:
         f.write(encrypted_data)
 
-    # 🧠 PQC Simulation
-    quantum_key = PQCService.generate_quantum_safe_key()
+    # SIGN
+    dilithium_pub, dilithium_priv = DilithiumService.generate_keys()
+    signature = DilithiumService.sign_document(dilithium_priv, encrypted_data)
+
+    # MARKER
     pqc_marker = PQCService.create_pqc_marker(encrypted_data)
+    if isinstance(pqc_marker, bytes):
+        pqc_marker = pqc_marker.hex()
 
-    # 💾 Update DB
+    # SAVE DB
     db = get_db()
-
     db.users.update_one(
         {"_id": user["_id"]},
         {
             "$set": {
                 f"documents.{doc_type}.uploaded": True,
-                f"documents.{doc_type}.verified": False,
                 f"documents.{doc_type}.path": filepath,
-                f"documents.{doc_type}.encryption": "AES-256",
-                f"documents.{doc_type}.pqc_enabled": True,
-                f"documents.{doc_type}.pqc_marker": pqc_marker,
-                f"documents.{doc_type}.quantum_key": quantum_key,
-                f"documents.{doc_type}.ai_verification": ai_result
+                f"documents.{doc_type}.pqc": {
+                    "algorithm": "Kyber + Dilithium",
+                    "kyber_private_key": kyber_priv.hex(),
+                    "kyber_ciphertext": ciphertext.hex(),
+                    "dilithium_public_key": dilithium_pub.hex(),
+                    "signature": signature.hex(),
+                    "pqc_marker": pqc_marker
+                }
             }
         }
     )
 
-    return jsonify({
-        "message": f"{doc_type.capitalize()} uploaded successfully",
-        "ai_status": ai_result["status"] if ai_result else "manual_review"
-    }), 200
+    return jsonify({"message": "Uploaded successfully"}), 200

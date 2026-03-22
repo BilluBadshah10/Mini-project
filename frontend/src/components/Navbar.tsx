@@ -25,15 +25,19 @@ const Navbar = () => {
   }
 
   // 🔗 Dynamic Links
-  const links = [
-    { to: "/", label: "Home" },
-    { to: "/enroll", label: "Enroll" },
-    !isLoggedIn && { to: "/login", label: "Login" },
-    isLoggedIn &&
-      (role === "admin"
-        ? { to: "/admin-dashboard", label: "Admin Panel" }
-        : { to: "/dashboard", label: "Dashboard" }),
-  ].filter(Boolean) as { to: string; label: string }[];
+const links = [
+  { to: "/", label: "Home" },
+
+  // Enroll only for normal users
+  role !== "admin" && { to: "/enroll", label: "Enroll" },
+
+  !isLoggedIn && { to: "/login", label: "Login" },
+
+  isLoggedIn &&
+    (role === "admin"
+      ? { to: "/admin-dashboard", label: "Admin Panel" }
+      : { to: "/dashboard", label: "Dashboard" }),
+].filter(Boolean) as { to: string; label: string }[];
 
   // 🚪 Logout
   const handleLogout = () => {

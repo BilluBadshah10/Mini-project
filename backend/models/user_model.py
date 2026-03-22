@@ -2,20 +2,15 @@ from datetime import datetime
 from database.db import get_db
 from bson import ObjectId
 
-
 def default_document_schema(path=None, uploaded=False):
     return {
         "uploaded": uploaded,
         "verified": False,
         "path": path,
-        "encryption": None,
-        "pqc_enabled": False,
-        "pqc_marker": None,
-        "quantum_key": None,
+        "pqc": None,
         "ai_verification": None,
         "uploaded_at": None
     }
-
 
 def user_schema(data, biometric_path):
     return {
@@ -26,7 +21,6 @@ def user_schema(data, biometric_path):
         "password": data.get("password"),
         "role": "user",
         "created_at": datetime.utcnow(),
-
         "documents": {
             "aadhaar": {
                 **default_document_schema(
@@ -42,21 +36,20 @@ def user_schema(data, biometric_path):
         }
     }
 
-
 def get_user_by_id(user_id):
     db = get_db()
-    return db.users.find_one({"_id": ObjectId(user_id)})
+    try:
+        return db.users.find_one({"_id": ObjectId(user_id)})
+    except:
+        return None
 
+def get_user_by_aadhaar(aadhaar):   # 🔥 ADD THIS
+    db = get_db()
+    return db.users.find_one({"aadhaar": aadhaar})
 
 def create_user(user_data):
     db = get_db()
     return db.users.insert_one(user_data)
-
-
-def get_user_by_aadhaar(aadhaar):
-    db = get_db()
-    return db.users.find_one({"aadhaar": aadhaar})
-
 
 def get_user_by_email_or_aadhaar(identifier):
     db = get_db()
